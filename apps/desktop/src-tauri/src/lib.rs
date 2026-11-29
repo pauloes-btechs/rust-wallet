@@ -436,9 +436,11 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
-            let store: Arc<dyn IntentStore> = Arc::new(SqliteStore::open(data_dir.join("intents.db"))?);
+            let db = data_dir.join("intents.db");
+            let key = rw_payments::db::keychain_key("rust-wallet", &format!("journal:{}", db.display()))?;
+            let store: Arc<dyn IntentStore> = Arc::new(SqliteStore::open(&db, &key)?);
             let payjoin_journal: Arc<dyn rw_payjoin::PayjoinJournal> =
-                Arc::new(rw_payjoin::SqliteJournal::open(data_dir.join("intents.db"))?);
+                Arc::new(rw_payjoin::SqliteJournal::open(&db, &key)?);
             app.manage(AppState {
                 conn: Mutex::new(Conn::default()),
                 data_dir: data_dir.clone(),

@@ -151,7 +151,7 @@ mod crash_recovery {
         let db = dir.path().join("intents.db");
         let fake = Arc::new(Fake::default());
         let id = {
-            let e = engine(Arc::new(SqliteStore::open(&db).unwrap()), fake.clone());
+            let e = engine(Arc::new(SqliteStore::open(&db, &[1; 32]).unwrap()), fake.clone());
             let i = e.submit(PaymentKind::LightningInvoice, "lnbcrt…", None, None).unwrap();
             *fake.outcome.lock().unwrap() = Some(DispatchOutcome::Timeout);
             e.execute(&i.intent_id).await.unwrap();
@@ -159,7 +159,7 @@ mod crash_recovery {
         }; // engine and connection dropped: the "crash"
 
         *fake.lookup_result.lock().unwrap() = Some(ReconcileResult::Settled { backend_ref: "hash-x".into() });
-        let e = engine(Arc::new(SqliteStore::open(&db).unwrap()), fake.clone());
+        let e = engine(Arc::new(SqliteStore::open(&db, &[1; 32]).unwrap()), fake.clone());
         let report = e.recover_interrupted().await.unwrap();
         assert_eq!(report.reconciled, vec![id.clone()]);
         assert_eq!(e.get(&id).unwrap().state, IntentState::Settled);

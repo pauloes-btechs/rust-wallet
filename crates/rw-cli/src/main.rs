@@ -165,12 +165,23 @@ fn default_db() -> PathBuf {
     home.join(".rust-wallet").join("intents.db")
 }
 
-fn open_store(cli: &Cli) -> Result<Arc<dyn IntentStore>> {
+/// The journal key: `RW_DB_KEY` (64 hex chars) on headless machines without a
+/// keychain, otherwise the OS keychain entry for this database (created on first use).
+fn db_key(path: &std::path::Path) -> Result<rw_payments::db::DbKey> {
+    if let Ok(hex) = std::env::var("RW_DB_KEY") {
+        let bytes = hex::decode(hex.trim()).context("RW_DB_KEY is not hex")?;
+        return bytes.try_into().map_err(|_| anyhow::anyhow!("RW_DB_KEY must be 32 bytes (64 hex chars)"));
+    }
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    rw_payments::db::keychain_key("rust-wallet", &format!("journal:{}", abs.display())).map_err(anyhow::Error::msg)
+}
+
+fn open_store(cli: &Cli, key: &rw_payments::db::DbKey) -> Result<Arc<dyn IntentStore>> {
     let path = cli.db.clone().unwrap_or_else(default_db);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    Ok(Arc::new(SqliteStore::open(&path).with_context(|| format!("opening {}", path.display()))?))
+    Ok(Arc::new(SqliteStore::open(&path, key).with_context(|| format!("opening {}", path.display()))?))
 }
 
 fn connect_config(cli: &Cli) -> Result<ConnectConfig> {
@@ -253,10 +264,11 @@ async fn run(cli: &Cli) -> Result<()> {
         return commands(cli, &rw_replay::ReplayBackend::default()).await;
     }
     let cfg = connect_config(cli)?;
-    let store = open_store(cli)?;
-    let journal: Arc<dyn PayjoinJournal> = Arc::new(
-        SqliteJournal::open(cli.db.clone().unwrap_or_else(default_db)).context("opening the payjoin journal")?,
-    );
+    let db = cli.db.clone().unwrap_or_else(default_db);
+    let key = db_key(&db)?;
+    let store = open_store(cli, &key)?;
+    let journal: Arc<dyn PayjoinJournal> =
+        Arc::new(SqliteJournal::open(&db, &key).context("opening the payjoin journal")?);
     let payjoin = PayjoinConfig { journal, relay: cli.payjoin_relay.clone() };
     let (backend, report) =
         LitdBackend::open_with(&cfg, store, Some(payjoin)).await.context("connecting to the node")?;

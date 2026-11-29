@@ -24,6 +24,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "sqlite")]
+pub mod db;
 mod engine;
 mod intent;
 mod store;

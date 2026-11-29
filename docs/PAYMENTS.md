@@ -12,8 +12,9 @@ Draft ─authorize─▶ Authorized ─sign─▶ Signing ─dispatch─▶ InFl
 
 1. **Persist before dispatch.** `Authorized` is saved before signing;
    `InFlight` with its *backend reference* is saved before the network call.
-   The SQLite store runs WAL with `synchronous=FULL`, so a save is on disk
-   when it returns.
+   The SQLite store (SQLCipher-encrypted, key in the OS keychain; see
+   [SECURITY](SECURITY.md#data-at-rest)) runs WAL with `synchronous=FULL`,
+   so a save is on disk when it returns.
 2. **Reconcile, never re-dispatch.** On startup (and after unlock),
    `recover_interrupted` looks every `Signing`/`InFlight` intent up. It has
    no code path to `dispatch`. An intent the node never saw (not found, or
