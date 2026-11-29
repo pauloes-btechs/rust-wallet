@@ -82,6 +82,35 @@ pub fn parse_destination(input: &str, expected: Option<Network>) -> Result<Desti
     Ok(dest)
 }
 
+/// The `amount=` of a BIP 21 `bitcoin:` URI in sats, parsed exactly
+/// (decimal BTC, at most 8 places, no floats). None when absent or invalid.
+pub fn bip21_amount_sat(input: &str) -> Option<u64> {
+    let s = input.trim();
+    if !s.to_ascii_lowercase().starts_with("bitcoin:") {
+        return None;
+    }
+    let query = s.split_once('?')?.1;
+    let raw = query.split('&').find_map(|kv| kv.strip_prefix("amount="))?;
+    let (whole, frac) = raw.split_once('.').unwrap_or((raw, ""));
+    if whole.is_empty() && frac.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+        || frac.len() > 8
+    {
+        return None;
+    }
+    let whole: u64 = if whole.is_empty() { 0 } else { whole.parse().ok()? };
+    let frac: u64 = format!("{frac:0<8}").parse().ok()?;
+    whole.checked_mul(100_000_000)?.checked_add(frac)
+}
+
+/// Whether a `bitcoin:` URI carries a payjoin endpoint (`pj=`).
+pub fn has_payjoin_param(input: &str) -> bool {
+    let s = input.trim();
+    s.to_ascii_lowercase().starts_with("bitcoin:")
+        && s.split_once('?').is_some_and(|(_, q)| q.split('&').any(|kv| kv.to_ascii_lowercase().starts_with("pj=")))
+}
+
 fn strip_uri(s: &str) -> &str {
     for p in ["lightning:", "LIGHTNING:", "bitcoin:", "BITCOIN:"] {
         if let Some(rest) = s.strip_prefix(p) {
@@ -235,6 +264,26 @@ mod tests {
         for s in ["", "   ", "hello", "lnbc1", "bitcoin:", "bc1qqqqq"] {
             assert!(parse_destination(s, None).is_err(), "{s:?}");
         }
+    }
+
+    #[test]
+    fn bip21_amounts_are_exact() {
+        assert_eq!(bip21_amount_sat("bitcoin:x?amount=0.0005"), Some(50_000));
+        assert_eq!(bip21_amount_sat("bitcoin:x?label=a&amount=1.23456789&pj=y"), Some(123_456_789));
+        assert_eq!(bip21_amount_sat("bitcoin:x?amount=21000000"), Some(2_100_000_000_000_000));
+        assert_eq!(bip21_amount_sat("bitcoin:x?amount=.5"), Some(50_000_000));
+        assert_eq!(bip21_amount_sat("bitcoin:x?amount=0.000000001"), None);
+        assert_eq!(bip21_amount_sat("bitcoin:x?amount=1e3"), None);
+        assert_eq!(bip21_amount_sat("bitcoin:x"), None);
+        assert_eq!(bip21_amount_sat("bcrt1q?amount=1"), None);
+    }
+
+    #[test]
+    fn detects_payjoin_param() {
+        assert!(has_payjoin_param("bitcoin:x?amount=1&pj=HTTPS://X"));
+        assert!(has_payjoin_param("BITCOIN:X?PJ=y"));
+        assert!(!has_payjoin_param("bitcoin:x?amount=1"));
+        assert!(!has_payjoin_param("lnbcrt1?pj=1"));
     }
 
     #[test]

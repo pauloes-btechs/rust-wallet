@@ -3,7 +3,7 @@ use crate::components::*;
 use crate::fmt::{btc, pct, sats, short, when_ms, when_ns};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use rw_core::destination::{parse_destination, Destination};
+use rw_core::destination::{bip21_amount_sat, has_payjoin_param, parse_destination, Destination};
 use rw_core::views::*;
 use rw_core::Network;
 
@@ -101,6 +101,17 @@ pub fn Send() -> impl IntoView {
     let (review, set_review) = signal(None::<Review>);
     let (busy, set_busy) = signal(false);
     let (result, set_result) = signal(None::<Result<String, String>>);
+    let (use_payjoin, set_use_payjoin) = signal(true);
+    let (pj_status, set_pj_status) = signal(None::<PayjoinSendView>);
+    let caps = load(api::capabilities);
+    let pj_settings = load(api::payjoin_settings);
+    let pj_possible = move || has_payjoin_param(&dest.get());
+    let pj_ready = move || {
+        pj_possible()
+            && matches!(caps.get(), Some(Ok(c)) if c.has(rw_core::Capability::Payjoin))
+            && matches!(pj_settings.get(), Some(Ok(PayjoinSettingsView { relay: Some(_) })))
+    };
+    let by_payjoin = move || pj_ready() && use_payjoin.get();
 
     let parsed = move || {
         let d = dest.get();
@@ -110,7 +121,8 @@ pub fn Send() -> impl IntoView {
             Some(parse_destination(&d, net()))
         }
     };
-    let amount_sat = move || amount.get().replace(',', "").trim().parse::<u64>().ok();
+    let uri_amount = move || bip21_amount_sat(&dest.get());
+    let amount_sat = move || amount.get().replace(',', "").trim().parse::<u64>().ok().or_else(uri_amount);
 
     let do_review = move |_| {
         set_result.set(None);
@@ -144,7 +156,28 @@ pub fn Send() -> impl IntoView {
         let d = dest.get();
         let fee = max_fee.get().trim().parse::<u64>().ok();
         let amt = amount_sat();
+        let payjoin = by_payjoin();
+        let uri_has_amount = uri_amount().is_some();
+        set_pj_status.set(None);
         spawn_local(async move {
+            if let (true, Review::Onchain(f)) = (payjoin, &rv) {
+                let r = pay_by_payjoin(
+                    PayjoinPayRequest {
+                        bip21: d.trim().to_string(),
+                        amount_sat: if uri_has_amount { None } else { amt },
+                        sat_per_vbyte: Some(f.sat_per_vbyte),
+                        timeout_secs: None,
+                        request_id: Some(api::request_id()),
+                    },
+                    set_pj_status,
+                )
+                .await;
+                set_result.set(Some(r));
+                set_review.set(None);
+                set_busy.set(false);
+                bump();
+                return;
+            }
             let r = match rv {
                 Review::Invoice(inv) => api::pay_invoice(&PayRequest {
                     payment_request: d.trim().to_string(),
@@ -181,7 +214,7 @@ pub fn Send() -> impl IntoView {
                     <span>"Invoice or bitcoin address"</span>
                     <textarea
                         rows="3"
-                        placeholder="lnbcrt… or bcrt1…"
+                        placeholder="lnbcrt…, bcrt1… or a bitcoin: URI"
                         spellcheck="false"
                         prop:value=move || dest.get()
                         on:input=move |ev| { set_dest.set(event_target_value(&ev)); set_review.set(None); }
@@ -200,10 +233,25 @@ pub fn Send() -> impl IntoView {
                     Ok(Destination::LegacyAddress { .. }) => view! { <div class="hint">"Legacy address: the node will verify it"</div> }.into_any(),
                     Err(e) => view! { <div class="hint bad">{e.to_string()}</div> }.into_any(),
                 })}
+                <Show when=pj_possible>
+                    {move || if pj_ready() {
+                        view! {
+                            <label class="check">
+                                <input type="checkbox" prop:checked=move || use_payjoin.get()
+                                    on:change=move |ev| set_use_payjoin.set(event_target_checked(&ev)) />
+                                "🔒 Pay by payjoin: the receiver adds an input, so your coins aren't obvious on-chain"
+                            </label>
+                        }.into_any()
+                    } else if api::mode() == api::Mode::Demo {
+                        view! { <div class="hint">"🔒 This request supports payjoin. Payjoin needs a live node: it works in the desktop app. The demo sends it as an ordinary payment."</div> }.into_any()
+                    } else {
+                        view! { <div class="hint">"🔒 This request supports payjoin. Set an OHTTP relay on the Node page to pay privately."</div> }.into_any()
+                    }}
+                </Show>
                 <div class="two">
                     <label class="field">
                         <span>"Amount (sats)"</span>
-                        <input inputmode="numeric" placeholder="from invoice" prop:value=move || amount.get()
+                        <input inputmode="numeric" placeholder=move || uri_amount().map(sats).unwrap_or_else(|| "from invoice".into()) prop:value=move || amount.get()
                             on:input=move |ev| set_amount.set(event_target_value(&ev)) />
                     </label>
                     <label class="field">
@@ -230,6 +278,7 @@ pub fn Send() -> impl IntoView {
                         <dl class="kv">
                             <dt>"Amount"</dt><dd>{amount_sat().map(sats).unwrap_or_default()}" sats"</dd>
                             <dt>"Network fee"</dt><dd>{sats(f.fee_sat)}" sats at "{f.sat_per_vbyte}" sat/vB"</dd>
+                            <dt>"Route"</dt><dd>{if by_payjoin() { "Payjoin (BIP 77), ordinary payment if the receiver doesn't answer" } else { "Ordinary on-chain payment" }}</dd>
                         </dl>
                     }.into_any(),
                 };
@@ -243,12 +292,62 @@ pub fn Send() -> impl IntoView {
                     </Card>
                 }
             })}
+            {move || pj_status.get().filter(|v| !matches!(v.phase, PayjoinPhaseView::Sent { .. })).map(|v| view! {
+                <div class="hint">{payjoin_phase_text(&v)}</div>
+            })}
             {move || result.get().map(|r| match r {
                 Ok(m) => view! { <div class="success">{m}</div> }.into_any(),
                 Err(e) => view! { <ErrorBox msg=e /> }.into_any(),
             })}
         </div>
     }
+}
+
+fn payjoin_phase_text(v: &PayjoinSendView) -> String {
+    match &v.phase {
+        PayjoinPhaseView::AwaitingReceiver => format!(
+            "Offering a payjoin to the receiver… If it doesn't answer by {}, the ordinary payment ({}) goes out instead.",
+            when_ms(v.deadline),
+            short(&v.fallback_txid)
+        ),
+        PayjoinPhaseView::Publishing { route, .. } => format!("Broadcasting the {route} transaction…"),
+        PayjoinPhaseView::Sent { route, txid, reason } if route == "payjoin" => {
+            let _ = reason;
+            format!("Payjoin sent · txid {}. The receiver added an input of its own.", short(txid))
+        }
+        PayjoinPhaseView::Sent { txid, reason, .. } => format!(
+            "Sent as an ordinary payment · txid {}{}",
+            short(txid),
+            reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default()
+        ),
+        PayjoinPhaseView::NeedsRecovery { message } => {
+            format!("Needs attention: the fallback was refused ({message}). Your coins stay reserved.")
+        }
+    }
+}
+
+/// Start a payjoin and follow it to the end, updating `status` as it goes.
+async fn pay_by_payjoin(
+    req: PayjoinPayRequest,
+    status: WriteSignal<Option<PayjoinSendView>>,
+) -> Result<String, String> {
+    let started = api::pay_payjoin(&req).await.map_err(|e| e.to_string())?;
+    let id = started.id.clone();
+    status.set(Some(started));
+    // The deadline is at most an hour away; poll gently until the send ends.
+    for _ in 0..1800 {
+        gloo_timers::future::TimeoutFuture::new(2_000).await;
+        let Ok(all) = api::payjoin_sends().await else { continue };
+        let Some(v) = all.into_iter().find(|v| v.id == id) else { continue };
+        let text = payjoin_phase_text(&v);
+        let done = matches!(v.phase, PayjoinPhaseView::Sent { .. } | PayjoinPhaseView::NeedsRecovery { .. });
+        let failed = matches!(v.phase, PayjoinPhaseView::NeedsRecovery { .. });
+        status.set(Some(v));
+        if done {
+            return if failed { Err(text) } else { Ok(text) };
+        }
+    }
+    Err("still waiting on the payjoin; see Activity".into())
 }
 
 // ------------------------------------------------------------------- receive
@@ -392,8 +491,21 @@ pub fn Activity() -> impl IntoView {
     let pays = load(api::payments);
     let invs = load(api::invoices);
     let txs = load(api::transactions);
+    let pjs = load(api::payjoin_sends);
     view! {
         <div class="grid">
+            {move || match pjs.get() {
+                Some(Ok(v)) if !v.is_empty() => view! {
+                    <Card title="Payjoin sends">
+                        <table><thead><tr><th>"Started"</th><th class="num">"Amount"</th><th>"To"</th><th>"Outcome"</th></tr></thead>
+                        <tbody>{v.into_iter().map(|p| view! {
+                            <tr><td>{when_ms(p.created_at)}</td><td class="num">{sats(p.amount_sat)}</td>
+                            <td class="mono">{short(&p.address)}</td><td class="small">{payjoin_phase_text(&p)}</td></tr>
+                        }).collect::<Vec<_>>()}</tbody></table>
+                    </Card>
+                }.into_any(),
+                _ => ().into_any(),
+            }}
             <Card title="Payments sent">
                 {panel(pays, |p: PaymentsView| view! {
                     <table><thead><tr><th>"When"</th><th>"Status"</th><th class="num">"Amount"</th><th class="num">"Fee"</th><th>"Hash"</th></tr></thead>
@@ -498,6 +610,7 @@ pub fn Node() -> impl IntoView {
                     view! { <div class="rows">{rows}</div> }
                 })}
             </Card>
+            <PayjoinCard />
             <Card title="Channel backup & capabilities">
                 <p class="muted small">"The static channel backup (SCB) lets you recover channel funds with your seed. Keep a fresh copy after every channel change."</p>
                 <button class="ghost" on:click=export>"Export SCB"</button>
@@ -554,5 +667,53 @@ pub fn Journal() -> impl IntoView {
                 })}
             </Card>
         </div>
+    }
+}
+
+// ------------------------------------------------------------------- payjoin
+
+/// The payjoin (BIP 77) relay setting.
+#[component]
+fn PayjoinCard() -> impl IntoView {
+    let settings = load(api::payjoin_settings);
+    let (relay, set_relay) = signal(String::new());
+    let (msg, set_msg) = signal(None::<Result<String, String>>);
+    Effect::new(move |_| {
+        if let Some(Ok(PayjoinSettingsView { relay: Some(r) })) = settings.get() {
+            set_relay.set(r);
+        }
+    });
+    let save = move |value: Option<String>| {
+        spawn_local(async move {
+            let r = api::set_payjoin_relay(value).await.map(|v| match v.relay {
+                Some(r) => format!("Payjoin on, through {r}"),
+                None => "Payjoin off".to_string(),
+            });
+            set_msg.set(Some(r.map_err(|e| e.to_string())));
+            bump();
+        });
+    };
+    view! {
+        <Card title="Payjoin (private payments)">
+            <p class="muted small">
+                "When a payment request supports payjoin, the receiver adds one of its own coins to the transaction. "
+                "Outside observers can no longer assume every input is yours or spot your change. "
+                "If the receiver doesn't answer, the same payment goes out as an ordinary transaction."
+            </p>
+            <p class="muted small">
+                "Requests travel through an OHTTP relay you choose: it sees your IP but not the content; the payjoin directory sees the (encrypted) content but not your IP. There is no default relay."
+            </p>
+            <label class="field"><span>"OHTTP relay (https origin)"</span>
+                <input class="mono" placeholder="https://relay.example" prop:value=move || relay.get()
+                    on:input=move |ev| set_relay.set(event_target_value(&ev)) /></label>
+            <div class="two">
+                <button class="primary" on:click=move |_| save(Some(relay.get()))>"Save relay"</button>
+                <button class="ghost" on:click=move |_| { set_relay.set(String::new()); save(None) }>"Turn payjoin off"</button>
+            </div>
+            {move || msg.get().map(|r| match r {
+                Ok(m) => view! { <div class="success">{m}</div> }.into_any(),
+                Err(e) => view! { <ErrorBox msg=e /> }.into_any(),
+            })}
+        </Card>
     }
 }

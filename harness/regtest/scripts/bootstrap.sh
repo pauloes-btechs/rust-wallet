@@ -66,5 +66,8 @@ export RW_ALICE_PUBKEY=$ALICE_PK
 export RW_LITD_ENDPOINT=127.0.0.1:10111
 export RW_LITD_CERT=$H/creds/litd/tls.cert
 export RW_LITD_MACAROON=$H/creds/litd/admin.macaroon
+export RW_BITCOIND_RPC=http://127.0.0.1:18543
+export RW_PAYJOIN_DIRECTORY=http://127.0.0.1:18190
+export RW_PAYJOIN_RELAY=http://127.0.0.1:18191
 ENV
 echo "regtest ready: alice=$ALICE_PK bob=$BOB_PK (source harness/regtest/.env.regtest)"

@@ -21,6 +21,8 @@ pub enum Capability {
     TaprootAssets,
     Loop,
     Faraday,
+    /// BIP 77 payjoin sends (an OHTTP relay is configured).
+    Payjoin,
 }
 
 /// The ordered set a backend declares.

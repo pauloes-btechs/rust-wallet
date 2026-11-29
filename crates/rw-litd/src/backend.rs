@@ -17,6 +17,7 @@ pub struct LitdBackend {
     caps: CapabilitySet,
     mainnet: MainnetPolicy,
     engine: Engine,
+    payjoin: Option<crate::payjoin::PayjoinService>,
 }
 
 fn rpc(s: tonic::Status) -> ApiError {
@@ -75,8 +76,23 @@ impl LitdBackend {
         cfg: &ConnectConfig,
         store: Arc<dyn IntentStore>,
     ) -> Result<(Self, RecoveryReport), BackendOpenError> {
+        Self::open_with(cfg, store, None).await
+    }
+
+    /// [`Self::open`] with payjoin sends enabled.
+    pub async fn open_with(
+        cfg: &ConnectConfig,
+        store: Arc<dyn IntentStore>,
+        payjoin: Option<crate::PayjoinConfig>,
+    ) -> Result<(Self, RecoveryReport), BackendOpenError> {
         let client = connect(cfg).await?;
-        let backend = Self::from_client(client, cfg.mainnet, store).await;
+        let mut backend = Self::from_client(client, cfg.mainnet, store).await;
+        if let Some(p) = payjoin {
+            backend.payjoin = Some(crate::payjoin::PayjoinService::new(p)?);
+            let mut caps: Vec<Capability> = backend.caps.iter().collect();
+            caps.push(Capability::Payjoin);
+            backend.caps = CapabilitySet::of(&caps);
+        }
         let report = backend.recover_if_ready().await?;
         Ok((backend, report))
     }
@@ -91,7 +107,14 @@ impl LitdBackend {
         let net = map::node_health(&info).network().ok_or(BackendOpenError::UnknownNetwork)?;
         self.mainnet.check(net)?;
         self.engine.set_node(&info.identity_pubkey);
-        self.engine.recover_interrupted().await.map_err(|e| BackendOpenError::Recovery(e.to_string()))
+        let report = self.engine.recover_interrupted().await.map_err(|e| BackendOpenError::Recovery(e.to_string()))?;
+        if let Some(p) = &self.payjoin {
+            let resumed = p.start_for_node(self.client.clone(), net, &info.identity_pubkey);
+            if resumed > 0 {
+                tracing::info!(resumed, "resumed unfinished payjoin sends");
+            }
+        }
+        Ok(report)
     }
 
     pub async fn from_client(client: LitdClient, mainnet: MainnetPolicy, store: Arc<dyn IntentStore>) -> Self {
@@ -113,7 +136,7 @@ impl LitdBackend {
             }
         }
         let engine = PaymentEngine::new(store, LndDispatcher::new(client.clone()), new_intent_id, now_rfc3339);
-        Self { client, caps: CapabilitySet::of(&caps), mainnet, engine }
+        Self { client, caps: CapabilitySet::of(&caps), mainnet, engine, payjoin: None }
     }
 
     pub fn client(&self) -> &LitdClient {
@@ -145,6 +168,115 @@ impl LitdBackend {
             preimage: None,
             failure_reason: intent.failure_reason.clone(),
             intent_id: Some(intent.intent_id.clone()),
+        }
+    }
+}
+
+/// Payjoin (BIP 77) sends. Present when the backend was opened with a
+/// [`crate::PayjoinConfig`].
+impl LitdBackend {
+    fn payjoin(&self) -> ApiResult<&crate::payjoin::PayjoinService> {
+        self.payjoin.as_ref().ok_or_else(|| ApiError::Unsupported("payjoin".into()))
+    }
+
+    pub fn payjoin_settings(&self) -> ApiResult<rw_core::views::PayjoinSettingsView> {
+        Ok(self.payjoin()?.settings())
+    }
+
+    /// Set (or clear, with `None`) the OHTTP relay. https only, or plain
+    /// http on localhost.
+    pub fn set_payjoin_relay(&self, relay: Option<&str>) -> ApiResult<rw_core::views::PayjoinSettingsView> {
+        self.payjoin()?.set_relay(relay)
+    }
+
+    /// This node's payjoin sends, newest first.
+    pub fn payjoin_sends(&self) -> ApiResult<Vec<rw_core::views::PayjoinSendView>> {
+        self.payjoin()?.list()
+    }
+
+    /// Pay a `bitcoin:` URI with a BIP 77 endpoint. Returns once the
+    /// fallback is signed and journaled; negotiation continues in the
+    /// background and the payment goes out either way (see `rw-payjoin`).
+    pub async fn pay_payjoin(
+        &self,
+        req: &rw_core::views::PayjoinPayRequest,
+    ) -> ApiResult<rw_core::views::PayjoinSendView> {
+        self.caps.require(Capability::OnchainSend)?;
+        let service = self.payjoin()?;
+        if !service.is_on() {
+            return Err(ApiError::Invalid("payjoin is off: set an OHTTP relay first".into()));
+        }
+        let net = self.guard().await?;
+        let target = rw_payjoin::parse_payjoin_uri(&req.bip21, crate::payjoin::bitcoin_network(net))
+            .map_err(ApiError::Invalid)?
+            .ok_or_else(|| {
+                ApiError::Invalid(
+                    "this payment request has no BIP 77 payjoin endpoint; send it as a normal on-chain payment".into(),
+                )
+            })?;
+        let address = target.address.to_string();
+        // Same gate as every other send: checksum and network.
+        parse_destination(&address, Some(net))?;
+        let amount = match (target.amount.map(|a| a.to_sat()), req.amount_sat) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(ApiError::Invalid(format!("the payment request asks for {a} sats, not {b}")))
+            }
+            (Some(a), _) | (None, Some(a)) => a,
+            (None, None) => return Err(ApiError::Invalid("this payment request has no amount; enter one".into())),
+        };
+        if amount == 0 {
+            return Err(ApiError::Invalid("amount must be greater than zero".into()));
+        }
+        // An ambiguous earlier on-chain send must be reconciled first (see send_onchain).
+        if let Some(i) =
+            self.engine.unresolved(PaymentKind::Onchain).map_err(|e| ApiError::PaymentSafety(e.to_string()))?
+        {
+            return Err(ApiError::PaymentSafety(format!(
+                "on-chain send {} is not resolved yet; reconcile it before sending again",
+                i.intent_id
+            )));
+        }
+        let sat_per_vbyte = match req.sat_per_vbyte {
+            Some(r) => r,
+            None => {
+                let est = self
+                    .estimate_fee(&SendOnchainRequest {
+                        address: address.clone(),
+                        amount_sat: amount,
+                        sat_per_vbyte: None,
+                    })
+                    .await?;
+                est.sat_per_vbyte
+            }
+        }
+        .max(1);
+        let timeout_secs = req.timeout_secs.unwrap_or(rw_payjoin::TIMEOUT_SECS.2);
+        service
+            .sends()?
+            .start(rw_payjoin::PayjoinSendRequest {
+                request_id: req.request_id.clone(),
+                bip21: req.bip21.trim().to_string(),
+                address,
+                amount_sat: amount,
+                sat_per_vbyte,
+                timeout_secs,
+            })
+            .await
+            .map_err(|e| ApiError::Rejected(e.0))
+    }
+
+    /// Wait until a payjoin send is no longer being driven (CLI).
+    pub async fn wait_payjoin(&self, id: &str) -> ApiResult<Option<rw_core::views::PayjoinSendView>> {
+        let sends = self.payjoin()?.sends()?;
+        sends.wait(id).await;
+        sends.get(id).map_err(ApiError::Other)
+    }
+
+    /// An unfinished payjoin send, if any (shown before a new on-chain send).
+    pub fn unresolved_payjoin(&self) -> ApiResult<Option<rw_core::views::PayjoinSendView>> {
+        match &self.payjoin {
+            Some(p) => p.unresolved(),
+            None => Ok(None),
         }
     }
 }

@@ -23,6 +23,8 @@ mod client;
 mod config;
 mod dispatcher;
 pub mod map;
+mod payjoin;
+mod psbt;
 pub mod sidecar;
 mod tls;
 
@@ -30,6 +32,8 @@ pub use backend::{BackendOpenError, LitdBackend};
 pub use client::{connect, connect_unlocker, ConnectError, LitdClient};
 pub use config::{ConfigError, ConnectConfig};
 pub use dispatcher::{default_fee_cap_sat, LndDispatcher};
+pub use payjoin::PayjoinConfig;
+pub use psbt::{classify_publish_status, LndPsbtOps};
 
 pub mod proto {
     #![allow(clippy::all, missing_docs, rustdoc::all)]
@@ -38,6 +42,12 @@ pub mod proto {
     }
     pub mod routerrpc {
         tonic::include_proto!("routerrpc");
+    }
+    pub mod walletrpc {
+        tonic::include_proto!("walletrpc");
+    }
+    pub mod signrpc {
+        tonic::include_proto!("signrpc");
     }
     pub mod litrpc {
         tonic::include_proto!("litrpc");

@@ -31,13 +31,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build tests first (overlaps with image pulls)
-        run: cargo test -p rw-litd --features regtest --no-run
+        run: cargo test -p rw-litd -p rw-payjoin --features rw-litd/regtest --no-run
       - name: Bootstrap harness (bitcoind, 2× LND, litd; fund + open channel)
         run: |
           [ -z "$RW_LND_IMAGE" ] && unset RW_LND_IMAGE
           [ -z "$RW_LITD_IMAGE" ] && unset RW_LITD_IMAGE
           harness/regtest/scripts/bootstrap.sh
-      - name: Live integration suite
+      - name: Cache payjoin-mailroom
+        uses: actions/cache@v4
+        with:
+          path: harness/regtest/data/payjoin-mailroom/bin
+          key: payjoin-mailroom-0.1.3-${{ runner.os }}
+      - name: Start payjoin-mailroom (BIP 77 directory + OHTTP relay)
+        run: |
+          harness/regtest/scripts/payjoin-mailroom.sh install
+          harness/regtest/scripts/payjoin-mailroom.sh start
+      - name: Payjoin protocol against the real mailroom (real receiver, real keys)
+        run: |
+          source harness/regtest/.env.regtest
+          cargo test -p rw-payjoin --test bip77 -- --test-threads=1 --nocapture
+      - name: Live integration suite (payments + payjoin on chain)
         run: |
           source harness/regtest/.env.regtest
           cargo test -p rw-litd --features regtest -- --test-threads=1 --nocapture
@@ -49,4 +62,6 @@ jobs:
           cargo run -q -p rw-cli -- --endpoint "$RW_ALICE_ENDPOINT" --tls-cert "$RW_ALICE_CERT" --macaroon "$RW_ALICE_MACAROON" --db /tmp/rw.db intents
       - name: Harness logs
         if: failure()
-        run: docker compose -f harness/regtest/docker-compose.yml logs --tail=200
+        run: |
+          docker compose -f harness/regtest/docker-compose.yml logs --tail=200
+          tail -n 100 harness/regtest/data/payjoin-mailroom/*.log || true

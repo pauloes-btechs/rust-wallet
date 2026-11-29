@@ -1,0 +1,33 @@
+[package]
+name = "rw-payjoin"
+description = "Payjoin (BIP 77) sends for rust-wallet over LND's PSBT surface, with rust-payjoin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["http"]
+# The reqwest transport for talking to the OHTTP relay.
+http = ["dep:reqwest"]
+
+[dependencies]
+payjoin = { version = "1.3", default-features = false, features = ["v2"] }
+bitcoin = { version = "0.32.102", features = ["serde", "base64"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+tokio = { workspace = true }
+tracing.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+rw-core.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tokio = { workspace = true, features = ["test-util"] }
+payjoin = { version = "1.3", default-features = false, features = ["v2"] }
+tempfile = "3"
+bitcoin = { version = "0.32.102", features = ["serde", "base64", "rand-std"] }

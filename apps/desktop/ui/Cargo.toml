@@ -21,3 +21,4 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Navigator", "Clipboard", "Document", "HtmlAnchorElement", "Location"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 console_error_panic_hook = "0.1"
+gloo-timers = { version = "0.3", features = ["futures"] }

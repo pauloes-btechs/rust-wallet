@@ -104,7 +104,10 @@ pub fn App() -> impl IntoView {
                 {move || {
                     let c = caps.get();
                     TABS.iter()
-                        .filter(|(_, _, need)| need.is_none_or(|n| c.has(n)))
+                        // Node also holds the payjoin setting, which plain LND has too.
+                        .filter(|(t, _, need)| {
+                            need.is_none_or(|n| c.has(n)) || (*t == Tab::Node && c.has(Capability::Payjoin))
+                        })
                         .map(|&(t, label, _)| view! {
                             <button class:active=move || tab.get() == t on:click=move |_| set_tab.set(t)>{label}</button>
                         })

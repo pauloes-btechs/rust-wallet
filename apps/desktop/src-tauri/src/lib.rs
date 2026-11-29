@@ -37,6 +37,8 @@ struct Conn {
 }
 
 struct AppState {
+    /// Payjoin sends journal (same database file as the intents).
+    payjoin_journal: Arc<dyn rw_payjoin::PayjoinJournal>,
     conn: Mutex<Conn>,
     data_dir: PathBuf,
     store: Arc<dyn IntentStore>,
@@ -88,6 +90,20 @@ fn secret_file(path: &std::path::Path) -> ApiResult<String> {
     Ok(s)
 }
 
+/// Payjoin settings live in the app data dir (relay origin only).
+fn settings_path(s: &AppState) -> PathBuf {
+    s.data_dir.join("payjoin.json")
+}
+
+fn saved_relay(s: &AppState) -> Option<String> {
+    let raw = std::fs::read(settings_path(s)).ok()?;
+    serde_json::from_slice::<PayjoinSettingsView>(&raw).ok()?.relay
+}
+
+fn payjoin_config(s: &AppState) -> rw_litd::PayjoinConfig {
+    rw_litd::PayjoinConfig { journal: s.payjoin_journal.clone(), relay: saved_relay(s) }
+}
+
 async fn backend(s: &AppState) -> ApiResult<Arc<LitdBackend>> {
     let mut c = s.conn.lock().await;
     if let Some(b) = &c.backend {
@@ -96,8 +112,9 @@ async fn backend(s: &AppState) -> ApiResult<Arc<LitdBackend>> {
     // Sidecar whose wallet was just created: the macaroon now exists.
     if let Some(cfg) = c.connect.clone() {
         if cfg.macaroon.exists() {
-            let (b, _) =
-                LitdBackend::open(&cfg, s.store.clone()).await.map_err(|e| ApiError::Unreachable(e.to_string()))?;
+            let (b, _) = LitdBackend::open_with(&cfg, s.store.clone(), Some(payjoin_config(s)))
+                .await
+                .map_err(|e| ApiError::Unreachable(e.to_string()))?;
             let b = Arc::new(b);
             c.backend = Some(b.clone());
             return Ok(b);
@@ -138,8 +155,9 @@ async fn do_connect_remote(s: &AppState, req: &RemoteNode) -> ApiResult<()> {
         macaroon: expand(&req.macaroon_path),
         mainnet: MainnetPolicy::Refuse,
     };
-    let (b, report) =
-        LitdBackend::open(&cfg, s.store.clone()).await.map_err(|e| ApiError::Unreachable(e.to_string()))?;
+    let (b, report) = LitdBackend::open_with(&cfg, s.store.clone(), Some(payjoin_config(s)))
+        .await
+        .map_err(|e| ApiError::Unreachable(e.to_string()))?;
     if !report.needs_recovery.is_empty() {
         tracing::warn!(count = report.needs_recovery.len(), "payments need recovery");
     }
@@ -366,6 +384,42 @@ async fn decode_invoice(s: State<'_, AppState>, payment_request: String) -> ApiR
     backend(&s).await?.decode_invoice(&payment_request).await
 }
 
+// --------------------------------------------------------------- payjoin
+
+#[tauri::command]
+async fn payjoin_settings(s: State<'_, AppState>) -> ApiResult<PayjoinSettingsView> {
+    match backend(&s).await {
+        Ok(b) => b.payjoin_settings(),
+        Err(_) => Ok(PayjoinSettingsView { relay: saved_relay(&s) }),
+    }
+}
+
+/// Set or clear the OHTTP relay; saved for next launch and applied to the
+/// live backend at once (running sends to the old relay fall back).
+#[tauri::command]
+async fn set_payjoin_relay(s: State<'_, AppState>, relay: Option<String>) -> ApiResult<PayjoinSettingsView> {
+    let relay = relay.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+    if let Some(r) = &relay {
+        rw_payjoin::relay_url(r).map_err(ApiError::Invalid)?;
+    }
+    let view = PayjoinSettingsView { relay: relay.clone() };
+    std::fs::write(settings_path(&s), serde_json::to_vec_pretty(&view).map_err(err)?).map_err(err)?;
+    match backend(&s).await {
+        Ok(b) => b.set_payjoin_relay(relay.as_deref()),
+        Err(_) => Ok(view),
+    }
+}
+
+#[tauri::command]
+async fn pay_payjoin(s: State<'_, AppState>, req: PayjoinPayRequest) -> ApiResult<PayjoinSendView> {
+    backend(&s).await?.pay_payjoin(&req).await
+}
+
+#[tauri::command]
+async fn payjoin_sends(s: State<'_, AppState>) -> ApiResult<Vec<PayjoinSendView>> {
+    backend(&s).await?.payjoin_sends()
+}
+
 #[tauri::command]
 async fn pay_invoice(s: State<'_, AppState>, req: PayRequest) -> ApiResult<PaymentOutcomeView> {
     backend(&s).await?.pay_invoice(&req).await
@@ -383,7 +437,14 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let store: Arc<dyn IntentStore> = Arc::new(SqliteStore::open(data_dir.join("intents.db"))?);
-            app.manage(AppState { conn: Mutex::new(Conn::default()), data_dir: data_dir.clone(), store });
+            let payjoin_journal: Arc<dyn rw_payjoin::PayjoinJournal> =
+                Arc::new(rw_payjoin::SqliteJournal::open(data_dir.join("intents.db"))?);
+            app.manage(AppState {
+                conn: Mutex::new(Conn::default()),
+                data_dir: data_dir.clone(),
+                store,
+                payjoin_journal,
+            });
 
             // Reconnect the last profile in the background.
             let handle = app.handle().clone();
@@ -433,6 +494,10 @@ pub fn run() {
             create_invoice,
             decode_invoice,
             pay_invoice,
+            payjoin_settings,
+            set_payjoin_relay,
+            pay_payjoin,
+            payjoin_sends,
         ])
         .run(tauri::generate_context!())
         .expect("error while running rust-wallet");

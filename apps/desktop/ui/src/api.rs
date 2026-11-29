@@ -287,3 +287,56 @@ pub async fn unlock_wallet(password: &str) -> ApiResult<()> {
 pub async fn disconnect() -> ApiResult<()> {
     invoke("disconnect", NoArgs {}).await
 }
+
+// ---------------------------------------------------------------- payjoin
+
+/// The demo replays a recording: there is no relay, receiver or node to
+/// negotiate a payjoin with, so it says so instead of pretending.
+fn payjoin_demo() -> ApiError {
+    ApiError::Unsupported("payjoin needs a live node: it works in the desktop app".into())
+}
+
+pub async fn payjoin_settings() -> ApiResult<PayjoinSettingsView> {
+    match mode() {
+        Mode::Demo => Ok(PayjoinSettingsView::default()),
+        Mode::Desktop => invoke("payjoin_settings", NoArgs {}).await,
+    }
+}
+
+#[derive(Serialize)]
+struct RelayArg {
+    relay: Option<String>,
+}
+
+pub async fn set_payjoin_relay(relay: Option<String>) -> ApiResult<PayjoinSettingsView> {
+    match mode() {
+        Mode::Demo => Err(payjoin_demo()),
+        Mode::Desktop => invoke("set_payjoin_relay", RelayArg { relay }).await,
+    }
+}
+
+pub async fn pay_payjoin(req: &PayjoinPayRequest) -> ApiResult<PayjoinSendView> {
+    match mode() {
+        Mode::Demo => Err(payjoin_demo()),
+        Mode::Desktop => invoke("pay_payjoin", Req { req }).await,
+    }
+}
+
+pub async fn payjoin_sends() -> ApiResult<Vec<PayjoinSendView>> {
+    match mode() {
+        Mode::Demo => Ok(vec![]),
+        Mode::Desktop => invoke("payjoin_sends", NoArgs {}).await,
+    }
+}
+
+/// A fresh idempotency key for one Send click.
+pub fn request_id() -> String {
+    #[cfg(target_family = "wasm")]
+    {
+        format!("ui-{}-{:08x}", js_sys::Date::now() as u64, (js_sys::Math::random() * u32::MAX as f64) as u32)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        "ui-native".into()
+    }
+}

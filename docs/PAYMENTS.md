@@ -62,3 +62,11 @@ for 6 blocks; the fee is shown before confirmation.
     backend reconciles the intent, exactly one payment exists for the hash;
   - on-chain send found again by its label;
   - a mainnet invoice is refused and nothing is persisted.
+
+## Payjoin sends
+
+Payjoin (BIP 77) sends have their own journal and phases
+(`awaiting-receiver → publishing → sent | needs-recovery`) because the
+payment can take one of two transactions (payjoin or fallback). Same
+principles: persisted before acted on, resumed after a crash, a recorded
+transaction is the only thing ever re-published. See [PAYJOIN.md](PAYJOIN.md).
