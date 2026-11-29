@@ -10,6 +10,7 @@
 | Webview content | CSP: `script-src 'self' 'wasm-unsafe-eval'`, `connect-src ipc:` only; `freezePrototype`. |
 | Sidecar | Every listener 127.0.0.1; UI password random per install, file mode 0600; mainnet sidecar refused. |
 | Supply chain | litd fetched only if SHA-256 matches `sidecars.lock.json` (copied from the signed release manifest); protos vendored byte-for-byte with provenance in `proto/upstream.json`; `Cargo.lock` committed. |
+| Payjoin egress | Only to the user-configured OHTTP relay (https, origin only, no redirects); no default relay; output substitution disabled; see [PAYJOIN.md](PAYJOIN.md). |
 | Web demo | Static, no backend, no env vars. CSP `default-src 'none'`, `script-src 'self' 'wasm-unsafe-eval'`, `style-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`; no inline scripts (Trunk's loader is externalized at build). |
 
 ## Input gates

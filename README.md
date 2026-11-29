@@ -24,6 +24,7 @@ crates/
   rw-payments/  Payment-intent state machine + SQLite journal
   rw-litd/      tonic gRPC over litd/LND, pinned TLS, macaroons, sidecar
   rw-replay/    NodeApi over recorded litd regtest responses (demo + contract test)
+  rw-payjoin/   Payjoin (BIP 77) sends: rust-payjoin + LND WalletKit, journaled
   rw-cli/       `rw`
 apps/desktop/
   ui/           Leptos 0.8 (CSR → WASM), built with Trunk
@@ -71,12 +72,16 @@ The full Mac setup (external SSD notes included) is in
   process; every sidecar listener is 127.0.0.1.
 - **Supply chain:** the litd sidecar is fetched only if its SHA-256 matches
   the signed upstream manifest; protos are vendored byte-for-byte.
+- **Payjoin (BIP 77) for private on-chain payments**: the receiver adds an
+  input; the signed original always goes out if it doesn't. Through a relay
+  you choose (no default). See [docs/PAYJOIN.md](docs/PAYJOIN.md).
 - **No telemetry, no accounts.** The hosted demo makes no network calls.
 
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md): crates, process model, data flow
 - [Payments](docs/PAYMENTS.md): the intent engine and its proofs
+- [Payjoin](docs/PAYJOIN.md): BIP 77 sends, safety rules, privacy, tests
 - [Security](docs/SECURITY.md): trust boundaries, CSP, secrets
 - [Hosting](docs/HOSTING.md): Vercel demo, GitHub Releases, what costs money
 - [Local dev on macOS](docs/LOCAL_DEV_MAC.md): toolchain, SSD caveats, change → ship loop

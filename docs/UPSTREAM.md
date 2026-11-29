@@ -4,6 +4,9 @@
 | --- | --- | --- |
 | litd release + per-platform SHA-256 | `sidecars.lock.json` | v0.17.8 (bundles LND v0.21.5-beta.rc1, tapd v0.8.6, Loop, Pool, Faraday) |
 | Protos | `proto/*.proto`, provenance in `proto/upstream.json` | byte-identical to the module versions litd v0.17.8 pins (imports flattened) |
+| WalletKit + Signer protos (payjoin) | `proto/walletkit.proto`, `proto/signer.proto` | byte-identical to lnd v0.21.5-beta.rc1 (what litd v0.17.8 pins), verified 2026-11-28 |
+| rust-payjoin | `crates/rw-payjoin/Cargo.toml` (`payjoin` 1.3, `v2`) + `Cargo.lock` | 1.3.0 |
+| payjoin-mailroom (regtest + CI only) | `harness/regtest/scripts/payjoin-mailroom.sh` | 0.1.3, `cargo install --locked` |
 | Harness images | `harness/regtest/docker-compose.yml` | `lightninglabs/lnd:v0.21.5-beta.rc1`, `lightninglabs/lightning-terminal:v0.17.8`, `bitcoin/bitcoin:27.0` |
 | Demo recording | `crates/rw-replay/fixtures/litd-regtest.json` | litd v0.17.8 on regtest, recorded 2026-11-05 for Sovereign Wallet |
 

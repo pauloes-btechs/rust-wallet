@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 rw-core.workspace = true
 rw-litd.workspace = true
+rw-payjoin.workspace = true
 rw-payments = { workspace = true, features = ["sqlite"] }
 tauri = { version = "2", features = [] }
 serde.workspace = true

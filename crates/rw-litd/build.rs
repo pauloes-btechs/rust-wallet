@@ -9,6 +9,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let protos = [
         "lightning.proto",
         "router.proto",
+        "walletkit.proto",
+        "signer.proto",
         "walletunlocker.proto",
         "lit-status.proto",
         "taprootassets.proto",

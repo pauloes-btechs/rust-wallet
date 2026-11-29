@@ -1,5 +1,5 @@
 use crate::config::{ConfigError, ConnectConfig};
-use crate::proto::{frdrpc, litrpc, lnrpc, looprpc, routerrpc, taprpc};
+use crate::proto::{frdrpc, litrpc, lnrpc, looprpc, routerrpc, taprpc, walletrpc};
 use crate::tls;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
@@ -38,6 +38,10 @@ impl LitdClient {
     }
     pub fn router(&self) -> routerrpc::router_client::RouterClient<Svc> {
         routerrpc::router_client::RouterClient::with_interceptor(self.channel.clone(), self.macaroon.clone())
+    }
+    /// On-chain PSBT surface (FundPsbt, FinalizePsbt, PublishTransaction, ReleaseOutput).
+    pub fn wallet_kit(&self) -> walletrpc::wallet_kit_client::WalletKitClient<Svc> {
+        walletrpc::wallet_kit_client::WalletKitClient::with_interceptor(self.channel.clone(), self.macaroon.clone())
     }
     /// litd sub-server status (litd's own RPC port only).
     pub fn status(&self) -> litrpc::status_client::StatusClient<Svc> {

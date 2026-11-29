@@ -6,6 +6,7 @@ members = [
   "crates/rw-litd",
   "crates/rw-replay",
   "crates/rw-cli",
+  "crates/rw-payjoin",
   "apps/desktop/ui",
   "apps/desktop/src-tauri",
   "xtask",
@@ -16,6 +17,7 @@ default-members = [
   "crates/rw-litd",
   "crates/rw-replay",
   "crates/rw-cli",
+  "crates/rw-payjoin",
   "xtask",
 ]
 
@@ -32,6 +34,7 @@ rw-core = { path = "crates/rw-core" }
 rw-payments = { path = "crates/rw-payments", default-features = false }
 rw-litd = { path = "crates/rw-litd" }
 rw-replay = { path = "crates/rw-replay" }
+rw-payjoin = { path = "crates/rw-payjoin" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

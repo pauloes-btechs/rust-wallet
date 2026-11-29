@@ -484,3 +484,69 @@ pub struct SwapView {
 pub struct SwapsView {
     pub swaps: Vec<SwapView>,
 }
+
+// ------------------------------------------------------------------- payjoin
+
+/// A payjoin (BIP 77) send as the UI sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayjoinSendView {
+    pub id: String,
+    /// Unix millis.
+    pub created_at: i64,
+    pub deadline: i64,
+    pub address: String,
+    #[serde(with = "crate::decstr")]
+    pub amount_sat: u64,
+    /// The ordinary transaction that goes out if the receiver doesn't answer.
+    pub fallback_txid: String,
+    pub phase: PayjoinPhaseView,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PayjoinPhaseView {
+    AwaitingReceiver,
+    /// `route`: "payjoin" or "fallback".
+    Publishing {
+        route: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Sent {
+        route: String,
+        txid: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    NeedsRecovery {
+        message: String,
+    },
+}
+
+/// Pay a `bitcoin:` URI that carries a BIP 77 `pj=` endpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayjoinPayRequest {
+    pub bip21: String,
+    /// Required when the URI has no amount; must match it when it has one.
+    #[serde(default, with = "crate::decstr::opt")]
+    pub amount_sat: Option<u64>,
+    /// Default: the node's 6-block estimate, at least 1.
+    #[serde(default, with = "crate::decstr::opt")]
+    pub sat_per_vbyte: Option<u64>,
+    /// How long to wait for the receiver before sending the fallback (30–3600, default 300).
+    #[serde(default)]
+    pub timeout_secs: Option<u32>,
+    /// Client-chosen idempotency key: a retried request returns the same send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PayjoinSettingsView {
+    /// The OHTTP relay origin; None = payjoin off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
+}

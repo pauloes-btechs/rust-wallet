@@ -11,7 +11,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use rw_core::views::*;
 use rw_core::{MainnetPolicy, Network, NodeApi, Sats};
-use rw_litd::{ConnectConfig, LitdBackend};
+use rw_litd::{ConnectConfig, LitdBackend, PayjoinConfig};
+use rw_payjoin::{PayjoinJournal, SqliteJournal};
 use rw_payments::{IntentStore, RecoveryOutcome, SqliteStore};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -42,6 +43,10 @@ struct Cli {
     /// Payment-intent database.
     #[arg(long, env = "RW_DB", global = true)]
     db: Option<PathBuf>,
+    /// OHTTP relay for payjoin (BIP 77) sends: an https origin (or http on
+    /// localhost). No default: without it, payjoin is off.
+    #[arg(long, env = "RW_PAYJOIN_RELAY", global = true)]
+    payjoin_relay: Option<String>,
     /// Print the raw view JSON.
     #[arg(long, global = true)]
     json: bool,
@@ -123,6 +128,25 @@ enum Cmd {
     Caps,
     /// Persisted payment intents.
     Intents,
+    /// Pay a `bitcoin:` URI with a BIP 77 payjoin endpoint. The receiver adds
+    /// an input of its own (more private); if it doesn't answer before the
+    /// timeout, the same payment goes out as an ordinary transaction.
+    Payjoin {
+        bip21: String,
+        /// Only when the URI has no amount.
+        #[arg(long)]
+        amount: Option<u64>,
+        #[arg(long)]
+        sat_per_vbyte: Option<u64>,
+        /// Seconds to wait for the receiver (30–3600).
+        #[arg(long, default_value_t = 300)]
+        timeout: u32,
+        /// Return after the fallback is signed; negotiation continues next time `rw` runs.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Payjoin sends.
+    Payjoins,
     /// Reconcile interrupted payments (runs automatically on connect).
     Recover,
     /// Resolve a needs-recovery intent once its fate is known.
@@ -223,14 +247,19 @@ async fn run(cli: &Cli) -> Result<()> {
             rw_replay::meta().network,
             rw_replay::meta().recorded_at
         );
-        if matches!(cli.cmd, Cmd::Intents | Cmd::Recover | Cmd::Resolve { .. }) {
-            bail!("payment intents need a live node");
+        if matches!(cli.cmd, Cmd::Intents | Cmd::Recover | Cmd::Resolve { .. } | Cmd::Payjoin { .. } | Cmd::Payjoins) {
+            bail!("payment intents and payjoin need a live node");
         }
         return commands(cli, &rw_replay::ReplayBackend::default()).await;
     }
     let cfg = connect_config(cli)?;
     let store = open_store(cli)?;
-    let (backend, report) = LitdBackend::open(&cfg, store).await.context("connecting to the node")?;
+    let journal: Arc<dyn PayjoinJournal> = Arc::new(
+        SqliteJournal::open(cli.db.clone().unwrap_or_else(default_db)).context("opening the payjoin journal")?,
+    );
+    let payjoin = PayjoinConfig { journal, relay: cli.payjoin_relay.clone() };
+    let (backend, report) =
+        LitdBackend::open_with(&cfg, store, Some(payjoin)).await.context("connecting to the node")?;
     if !report.reconciled.is_empty() {
         eprintln!("· reconciled {} interrupted payment(s)", report.reconciled.len());
     }
@@ -238,6 +267,26 @@ async fn run(cli: &Cli) -> Result<()> {
         eprintln!("! {} payment(s) need attention: run `rw intents`", report.needs_recovery.len());
     }
     match &cli.cmd {
+        Cmd::Payjoin { bip21, amount, sat_per_vbyte, timeout, no_wait } => {
+            return pay_by_payjoin(cli, &backend, bip21, *amount, *sat_per_vbyte, *timeout, *no_wait).await;
+        }
+        Cmd::Payjoins => {
+            let v = backend.payjoin_sends()?;
+            return print(cli, &v, |v| {
+                if v.is_empty() {
+                    println!("no payjoin sends");
+                }
+                for s in v {
+                    println!(
+                        "{}  {:>12}  {}  {}",
+                        s.id,
+                        Sats(s.amount_sat).grouped(),
+                        short(&s.address),
+                        phase_line(&s.phase)
+                    );
+                }
+            });
+        }
         Cmd::Intents => {
             let v = backend.engine().list()?;
             return print(cli, &v, |v| {
@@ -364,6 +413,9 @@ async fn commands<B: NodeApi>(cli: &Cli, b: &B) -> Result<()> {
             print(cli, &r, |r| println!("{} at {} sat/vB", Sats(r.fee_sat), r.sat_per_vbyte))
         }
         Cmd::Send { address, sats, sat_per_vbyte } => {
+            if address.to_ascii_lowercase().starts_with("bitcoin:") && address.contains("pj=") {
+                eprintln!("· this payment request supports payjoin: `rw payjoin '<uri>'` is more private");
+            }
             let req = SendOnchainRequest { address: address.clone(), amount_sat: *sats, sat_per_vbyte: *sat_per_vbyte };
             let est = b.estimate_fee(&req).await?;
             confirm(cli, &format!("Send {} to {} (fee ≈ {})?", Sats(*sats), short(address), Sats(est.fee_sat)))?;
@@ -498,6 +550,56 @@ async fn commands<B: NodeApi>(cli: &Cli, b: &B) -> Result<()> {
                 println!("{c:?}");
             }
         }),
-        Cmd::Intents | Cmd::Recover | Cmd::Resolve { .. } => unreachable!("handled before"),
+        Cmd::Intents | Cmd::Recover | Cmd::Resolve { .. } | Cmd::Payjoin { .. } | Cmd::Payjoins => {
+            unreachable!("handled before")
+        }
     }
+}
+
+fn phase_line(p: &PayjoinPhaseView) -> String {
+    match p {
+        PayjoinPhaseView::AwaitingReceiver => "waiting for the receiver".into(),
+        PayjoinPhaseView::Publishing { route, reason } => {
+            format!("publishing {route}{}", reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default())
+        }
+        PayjoinPhaseView::Sent { route, txid, reason } => format!(
+            "sent as {route} {}{}",
+            short(txid),
+            reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default()
+        ),
+        PayjoinPhaseView::NeedsRecovery { message } => format!("NEEDS RECOVERY: {message}"),
+    }
+}
+
+async fn pay_by_payjoin(
+    cli: &Cli,
+    b: &LitdBackend,
+    bip21: &str,
+    amount: Option<u64>,
+    sat_per_vbyte: Option<u64>,
+    timeout: u32,
+    no_wait: bool,
+) -> Result<()> {
+    if b.payjoin_settings()?.relay.is_none() {
+        bail!("payjoin is off: pass --payjoin-relay <https://relay> (or set RW_PAYJOIN_RELAY)");
+    }
+    let shown_amount = amount.map(|a| Sats(a).to_string()).unwrap_or_else(|| "the requested amount".into());
+    confirm(cli, &format!("Pay {shown_amount} by payjoin to {}? It goes out as a normal payment if the receiver doesn't answer within {timeout}s.", short(bip21)))?;
+    let started = b
+        .pay_payjoin(&PayjoinPayRequest {
+            bip21: bip21.to_string(),
+            amount_sat: amount,
+            sat_per_vbyte,
+            timeout_secs: Some(timeout),
+            request_id: None,
+        })
+        .await?;
+    eprintln!(
+        "· {}: fallback {} signed and saved; offering to the receiver…",
+        started.id,
+        short(&started.fallback_txid)
+    );
+    let done = if no_wait { Some(started) } else { b.wait_payjoin(&started.id).await? };
+    let done = done.context("the payjoin send vanished from the journal")?;
+    print(cli, &done, |v| println!("{}  {}", v.id, phase_line(&v.phase)))
 }
