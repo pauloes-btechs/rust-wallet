@@ -29,7 +29,20 @@
 | litd UI password | app data dir, 0600 | random, never shown |
 | Wallet password | typed by the user | passed to UnlockWallet, not stored |
 | Aezeed | shown once at creation | never stored by the app |
+| Journal key (32 random bytes) | OS keychain: service `rust-wallet`, account `journal:<db path>` | encrypts `intents.db` (SQLCipher); headless machines pass `RW_DB_KEY` (64 hex) to the CLI instead |
 | Regtest creds | `harness/regtest/creds/` | throwaway, gitignored |
+
+## Data at rest
+
+`intents.db` (payment intents, destinations, payjoin sessions and their signed
+fallback transactions) is a SQLCipher database. The key is created on first
+use, read back from the keychain before anything is encrypted with it, and
+never written to disk by the app. A plaintext journal from an earlier version
+is encrypted in place on first open: every table's row count is checked
+against the plaintext before the file is replaced. Lose the keychain entry and
+the journal can't be opened; the app refuses rather than overwriting it (the
+node still has the funds and payment history; only the local journal is lost).
+The replaced plaintext file is unlinked, not securely wiped.
 
 Nothing in this repo needs a `.env`. Never put a secret in a Vercel env var:
 the demo is a static WASM bundle anyone can read.

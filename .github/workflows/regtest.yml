@@ -55,6 +55,8 @@ jobs:
           source harness/regtest/.env.regtest
           cargo test -p rw-litd --features regtest -- --test-threads=1 --nocapture
       - name: CLI against alice
+        env:
+          RW_DB_KEY: "0101010101010101010101010101010101010101010101010101010101010101" # headless runner, no keychain; regtest only
         run: |
           source harness/regtest/.env.regtest
           cargo run -q -p rw-cli -- --endpoint "$RW_ALICE_ENDPOINT" --tls-cert "$RW_ALICE_CERT" --macaroon "$RW_ALICE_MACAROON" --db /tmp/rw.db status

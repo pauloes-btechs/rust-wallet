@@ -75,6 +75,8 @@ The full Mac setup (external SSD notes included) is in
 - **Payjoin (BIP 77) for private on-chain payments**: the receiver adds an
   input; the signed original always goes out if it doesn't. Through a relay
   you choose (no default). See [docs/PAYJOIN.md](docs/PAYJOIN.md).
+- **Encrypted journal.** `intents.db` is SQLCipher, keyed from the OS
+  keychain; older plaintext journals are encrypted in place.
 - **No telemetry, no accounts.** The hosted demo makes no network calls.
 
 ## Documentation

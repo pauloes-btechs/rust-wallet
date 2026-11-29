@@ -150,8 +150,9 @@ pub struct SqliteJournal {
 }
 
 impl SqliteJournal {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, JournalError> {
-        Self::init(Connection::open(path).map_err(io)?)
+    /// Opens the SQLCipher-encrypted journal (see `rw_payments::db`).
+    pub fn open(path: impl AsRef<Path>, key: &rw_payments::db::DbKey) -> Result<Self, JournalError> {
+        Self::init(rw_payments::db::open_encrypted(path.as_ref(), key).map_err(io)?)
     }
 
     pub fn in_memory() -> Result<Self, JournalError> {

@@ -47,7 +47,7 @@ most one confirms.
 
 | Rule | Why |
 | --- | --- |
-| Every phase is journaled before it is acted on (SQLite WAL, `synchronous=FULL`, same file as the intent journal) | A restart resumes; it only re-publishes a transaction it already recorded |
+| Every phase is journaled before it is acted on (SQLCipher-encrypted SQLite, WAL, `synchronous=FULL`, same file as the intent journal) | A restart resumes; it only re-publishes a transaction it already recorded |
 | rust-payjoin's session events are journaled too, and replayed on resume | Polling continues in the *same* session; nothing is re-offered under a new key |
 | Output substitution always disabled | The receiver cannot redirect or reduce the payment |
 | A proposal without a receiver input → fallback | No claimed privacy gain that didn't happen |

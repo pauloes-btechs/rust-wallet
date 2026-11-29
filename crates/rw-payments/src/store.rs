@@ -62,6 +62,7 @@ pub use sqlite::SqliteStore;
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use super::*;
+    use crate::db::DbKey;
     use rusqlite::{params, Connection, OptionalExtension};
     use std::path::Path;
 
@@ -75,8 +76,10 @@ mod sqlite {
     }
 
     impl SqliteStore {
-        pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-            Self::init(Connection::open(path).map_err(io)?)
+        /// Opens (or creates) the SQLCipher-encrypted store at `path`. A plaintext
+        /// file from an earlier version is encrypted in place first.
+        pub fn open(path: impl AsRef<Path>, key: &DbKey) -> Result<Self, StoreError> {
+            Self::init(crate::db::open_encrypted(path.as_ref(), key).map_err(io)?)
         }
 
         pub fn in_memory() -> Result<Self, StoreError> {

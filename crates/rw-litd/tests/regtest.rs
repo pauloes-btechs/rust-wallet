@@ -112,7 +112,7 @@ async fn crash_after_send_is_reconciled_on_restart_not_resent() {
 
     let id = {
         let engine = PaymentEngine::new(
-            SqliteStore::open(&db).unwrap(),
+            SqliteStore::open(&db, &[1; 32]).unwrap(),
             CrashAfterSend(LndDispatcher::new(client)),
             || "crash-drill-1".into(),
             || "2026-11-16T00:00:00Z".into(),
@@ -123,7 +123,8 @@ async fn crash_after_send_is_reconciled_on_restart_not_resent() {
     }; // "crash"
 
     // Restart: open() reconciles interrupted intents before anything else.
-    let (alice, report) = LitdBackend::open(&cfg("ALICE"), Arc::new(SqliteStore::open(&db).unwrap())).await.unwrap();
+    let (alice, report) =
+        LitdBackend::open(&cfg("ALICE"), Arc::new(SqliteStore::open(&db, &[1; 32]).unwrap())).await.unwrap();
     assert_eq!(report.reconciled, vec![id.clone()]);
     let intent = alice.engine().get(&id).unwrap();
     assert_eq!(intent.state, IntentState::Settled);

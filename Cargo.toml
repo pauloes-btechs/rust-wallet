@@ -46,7 +46,8 @@ tonic-prost = "0.14"
 prost = "0.14"
 tonic-prost-build = "0.14"
 protoc-bin-vendored = "3"
-rusqlite = { version = "0.37", features = ["bundled"] }
+# SQLCipher with OpenSSL built in: the Windows release runner has no system libcrypto.
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
 clap = { version = "4", features = ["derive", "env"] }
 uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting"] }
